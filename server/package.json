@@ -1,0 +1,25 @@
+{
+  "name": "beeba-boys-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "node --watch index.js",
+    "start": "node index.js",
+    "test": "node --test",
+    "admin:dev": "npm --prefix admin run dev",
+    "admin:build": "npm --prefix admin run build",
+    "client:build": "npm --prefix ../client run build",
+    "build": "npm run admin:build && npm run client:build",
+    "hash-password": "node scripts/hash-password.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "nodemailer": "^6.10.1"
+  }
+}
