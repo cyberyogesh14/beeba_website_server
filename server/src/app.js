@@ -78,9 +78,14 @@ export function createApp(db, options = {}) {
     });
   }
 
-  app.get("/health", (_req, res) => {
-    const row = db.prepare("SELECT COUNT(*) AS total FROM bookings").get();
-    res.json({ ok: true, uptime: process.uptime(), bookings: Number(row.total) });
+  app.get("/health", async (_req, res) => {
+    try {
+      await db.command({ ping: 1 });
+      const bookings = await db.collection("bookings").countDocuments();
+      res.json({ ok: true, uptime: process.uptime(), bookings });
+    } catch {
+      res.status(503).json({ ok: false, error: "Database unavailable." });
+    }
   });
 
   if (fs.existsSync(path.join(clientDist, "index.html"))) {

@@ -1,7 +1,39 @@
 import crypto from "node:crypto";
 
 const SESSION_HOURS = 8;
+const DEVELOPMENT_SECRET = "beeba-boys-development-secret-change-me";
+const DEFAULT_PASSWORD = "beebaboys2026";
+
 export const SESSION_COOKIE = "beeba_admin_session";
+
+export function validateProductionConfig(env = process.env) {
+  if (env.NODE_ENV !== "production") return;
+
+  const problems = [];
+  const secret = String(env.ADMIN_SESSION_SECRET || "");
+
+  if (!secret || secret === DEVELOPMENT_SECRET || secret.length < 32) {
+    problems.push(
+      "ADMIN_SESSION_SECRET must be a unique value of at least 32 characters.",
+    );
+  }
+
+  const hasHash = Boolean(env.ADMIN_PASSWORD_HASH);
+  const hasSafePassword =
+    Boolean(env.ADMIN_PASSWORD) && env.ADMIN_PASSWORD !== DEFAULT_PASSWORD;
+
+  if (!hasHash && !hasSafePassword) {
+    problems.push(
+      "ADMIN_PASSWORD_HASH (or a non-default ADMIN_PASSWORD) must be set in production.",
+    );
+  }
+
+  if (problems.length) {
+    throw new Error(
+      `Invalid production configuration:\n- ${problems.join("\n- ")}`,
+    );
+  }
+}
 
 const config = () => ({
   username: process.env.ADMIN_USERNAME || "admin",

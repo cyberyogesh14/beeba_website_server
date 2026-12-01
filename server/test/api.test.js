@@ -1,19 +1,102 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { DatabaseSync } from "node:sqlite";
+
+import { MongoClient } from "mongodb";
 
 import { createApp } from "../src/app.js";
-import { createDatabase } from "../src/db.js";
 import { hashPassword, verifyPassword } from "../src/auth.js";
+import { initializeDatabase } from "../src/db.js";
 
 let server;
 let base;
+let client;
 let db;
 let tempDir;
+let mongod;
+let mongodLogFd;
 let sessionCookie = "";
+
+const getFreePort = () =>
+  new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.on("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+
+const waitForMongo = async (uri, timeoutMs = 30000) => {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+
+  while (Date.now() < deadline) {
+    const probe = new MongoClient(uri, { serverSelectionTimeoutMS: 1000 });
+
+    try {
+      await probe.connect();
+      await probe.db("admin").command({ ping: 1 });
+      await probe.close();
+      return;
+    } catch (error) {
+      lastError = error;
+      await probe.close().catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  throw lastError || new Error("Timed out waiting for MongoDB.");
+};
+
+const startLocalMongo = async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "beeba-mongo-"));
+  const dbPath = path.join(tempDir, "db");
+  const logPath = path.join(tempDir, "mongod.log");
+  fs.mkdirSync(dbPath, { recursive: true });
+  mongodLogFd = fs.openSync(logPath, "w");
+
+  const port = await getFreePort();
+  mongod = spawn(
+    "mongod",
+    [
+      "--dbpath",
+      dbPath,
+      "--port",
+      String(port),
+      "--bind_ip",
+      "127.0.0.1",
+      "--nounixsocket",
+      "--quiet",
+    ],
+    { stdio: ["ignore", mongodLogFd, mongodLogFd] },
+  );
+
+  const exit = new Promise((_, reject) => {
+    mongod.once("error", (error) =>
+      reject(new Error(`Unable to start mongod: ${error.message}`)),
+    );
+    mongod.once("exit", (code) =>
+      reject(new Error(`mongod exited early with code ${code}`)),
+    );
+  });
+
+  const uri = `mongodb://127.0.0.1:${port}`;
+
+  try {
+    await Promise.race([waitForMongo(uri), exit]);
+  } catch (error) {
+    const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+    throw new Error(`${error.message}\n${log.slice(-2000)}`);
+  }
+
+  return uri;
+};
 
 const call = async (route, options = {}) => {
   const headers = { ...(options.headers || {}) };
@@ -31,8 +114,24 @@ const call = async (route, options = {}) => {
 };
 
 before(async () => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "beeba-test-"));
-  db = createDatabase(DatabaseSync, path.join(tempDir, "test.sqlite"));
+  process.env.NODE_ENV = "test";
+  process.env.ADMIN_USERNAME = "admin";
+  delete process.env.ADMIN_PASSWORD_HASH;
+  delete process.env.ADMIN_PASSWORD;
+  delete process.env.COOKIE_SECURE;
+
+  if (process.env.MONGODB_URI_TEST) {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "beeba-test-"));
+  }
+
+  const uri = process.env.MONGODB_URI_TEST || (await startLocalMongo());
+
+  client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
+  await client.connect();
+
+  db = client.db(`beeba_test_${process.pid}_${Date.now()}`);
+  await initializeDatabase(db);
+
   const app = createApp(db, {
     clientDist: path.join(tempDir, "missing-client"),
     adminDist: path.join(tempDir, "missing-admin"),
@@ -46,15 +145,45 @@ before(async () => {
 });
 
 after(async () => {
-  await new Promise((resolve) => server.close(resolve));
-  db.close();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  if (db) {
+    await db.dropDatabase().catch(() => {});
+  }
+
+  if (client) {
+    await client.close().catch(() => {});
+  }
+
+  if (mongod) {
+    const exited = new Promise((resolve) => mongod.once("exit", resolve));
+    mongod.kill("SIGTERM");
+    await Promise.race([
+      exited,
+      new Promise((resolve) => setTimeout(resolve, 5000)),
+    ]);
+  }
+
+  if (mongodLogFd) {
+    try {
+      fs.closeSync(mongodLogFd);
+    } catch {
+      // already closed
+    }
+  }
+
+  if (tempDir) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test("health check reports the database is reachable", async () => {
   const { response, data } = await call("/health");
   assert.equal(response.status, 200);
   assert.equal(data.ok, true);
+  assert.equal(typeof data.bookings, "number");
 });
 
 test("public site returns seeded content", async () => {
@@ -63,6 +192,9 @@ test("public site returns seeded content", async () => {
   assert.equal(data.settings.name, "Beeba Boys");
   assert.ok(data.services.length > 0);
   assert.ok(data.barbers.length > 0);
+  assert.ok(data.gallery.length > 0);
+  assert.ok(data.testimonials.length > 0);
+  assert.match(data.services[0].id, /^[0-9a-f]{24}$/);
 });
 
 test("public booking validates input and stores valid requests", async () => {
@@ -84,7 +216,8 @@ test("public booking validates input and stores valid requests", async () => {
     },
   });
   assert.equal(valid.response.status, 201);
-  assert.ok(valid.data.id);
+  assert.match(valid.data.id, /^[0-9a-f]{24}$/);
+  assert.equal(valid.data.message, "Booking request received.");
 });
 
 test("public enquiry validates and stores messages", async () => {
@@ -104,6 +237,33 @@ test("public enquiry validates and stores messages", async () => {
     },
   });
   assert.equal(valid.response.status, 201);
+  assert.match(valid.data.id, /^[0-9a-f]{24}$/);
+  assert.equal(valid.data.message, "Enquiry received.");
+});
+
+test("newsletter rejects bad emails and stores subscriptions idempotently", async () => {
+  const invalid = await call("/api/public/newsletter", {
+    method: "POST",
+    body: { email: "not-an-email" },
+  });
+  assert.equal(invalid.response.status, 400);
+
+  const first = await call("/api/public/newsletter", {
+    method: "POST",
+    body: { email: "Subscriber@Example.com" },
+  });
+  assert.equal(first.response.status, 201);
+
+  const second = await call("/api/public/newsletter", {
+    method: "POST",
+    body: { email: "subscriber@example.com" },
+  });
+  assert.equal(second.response.status, 201);
+
+  const stored = await db
+    .collection("settings")
+    .countDocuments({ key: "subscriber:subscriber@example.com" });
+  assert.equal(stored, 1);
 });
 
 test("admin endpoints require authentication", async () => {
@@ -134,6 +294,30 @@ test("login rejects bad credentials and sets a session cookie", async () => {
   assert.equal(me.data.admin.username, "admin");
 });
 
+test("dashboard returns statistics and activity arrays", async () => {
+  const { response, data } = await call("/api/admin/dashboard", { auth: true });
+  assert.equal(response.status, 200);
+  assert.ok(data.stats.bookings >= 1);
+  assert.ok(data.stats.services > 0);
+  assert.ok(Array.isArray(data.bookingsByStatus));
+  assert.ok(Array.isArray(data.weekly));
+  assert.ok(Array.isArray(data.recentBookings));
+  assert.ok(Array.isArray(data.upcoming));
+  assert.ok(Array.isArray(data.recentEnquiries));
+});
+
+test("admin list supports pagination", async () => {
+  const { response, data } = await call(
+    "/api/admin/services?limit=2&offset=0",
+    { auth: true },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(data.items.length, 2);
+  assert.ok(data.total >= 30);
+  assert.equal(data.limit, 2);
+  assert.equal(data.offset, 0);
+});
+
 test("admin can create, update, filter and delete a booking", async () => {
   const created = await call("/api/admin/bookings", {
     method: "POST",
@@ -149,8 +333,10 @@ test("admin can create, update, filter and delete a booking", async () => {
   });
   assert.equal(created.response.status, 201);
   assert.equal(created.data.status, "pending");
+  assert.equal(created.data.source, "website");
 
   const id = created.data.id;
+  assert.match(id, /^[0-9a-f]{24}$/);
 
   const invalid = await call(`/api/admin/bookings/${id}`, {
     method: "PATCH",
@@ -158,6 +344,13 @@ test("admin can create, update, filter and delete a booking", async () => {
     body: { status: "nonsense" },
   });
   assert.equal(invalid.response.status, 400);
+
+  const unknownField = await call(`/api/admin/bookings/${id}`, {
+    method: "PATCH",
+    auth: true,
+    body: { notARealField: "value" },
+  });
+  assert.equal(unknownField.response.status, 400);
 
   const updated = await call(`/api/admin/bookings/${id}`, {
     method: "PATCH",
@@ -178,6 +371,34 @@ test("admin can create, update, filter and delete a booking", async () => {
     auth: true,
   });
   assert.equal(removed.response.status, 200);
+  assert.equal(removed.data.message, "Deleted.");
+});
+
+test("invalid and missing ObjectIds return 404", async () => {
+  const malformed = await call("/api/admin/bookings/not-an-object-id", {
+    auth: true,
+  });
+  assert.equal(malformed.response.status, 404);
+
+  const missingId = "0123456789abcdef01234567";
+
+  const missing = await call(`/api/admin/bookings/${missingId}`, {
+    auth: true,
+  });
+  assert.equal(missing.response.status, 404);
+
+  const patch = await call(`/api/admin/bookings/${missingId}`, {
+    method: "PATCH",
+    auth: true,
+    body: { status: "confirmed" },
+  });
+  assert.equal(patch.response.status, 404);
+
+  const remove = await call(`/api/admin/bookings/${missingId}`, {
+    method: "DELETE",
+    auth: true,
+  });
+  assert.equal(remove.response.status, 404);
 });
 
 test("admin settings can be read and saved", async () => {

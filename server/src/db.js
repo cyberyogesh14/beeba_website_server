@@ -1,101 +1,117 @@
+import { MongoClient, ObjectId } from "mongodb";
+
+import { COLLECTIONS } from "./collections.js";
 import { seedDatabase } from "./seed.js";
 
-const schema = `
-  CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL DEFAULT ''
-  );
+export { COLLECTIONS };
 
-  CREATE TABLE IF NOT EXISTS bookings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    phone TEXT NOT NULL,
-    service TEXT NOT NULL,
-    barber TEXT NOT NULL DEFAULT 'No Preference',
-    date TEXT NOT NULL,
-    time TEXT NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
-    source TEXT NOT NULL DEFAULT 'website',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+export const DEFAULT_DB_NAME = "beeba_boys";
 
-  CREATE TABLE IF NOT EXISTS enquiries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    phone TEXT NOT NULL,
-    email TEXT NOT NULL DEFAULT '',
-    service TEXT NOT NULL DEFAULT 'General Enquiry',
-    message TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'new',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+export function getMongoConfig(env = process.env) {
+  const uri = String(env.MONGODB_URI || "").trim();
 
-  CREATE TABLE IF NOT EXISTS services (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    category TEXT NOT NULL,
-    name TEXT NOT NULL,
-    detail TEXT NOT NULL DEFAULT '',
-    price TEXT NOT NULL DEFAULT '',
-    duration TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    active INTEGER NOT NULL DEFAULT 1
-  );
+  if (!uri) {
+    throw new Error(
+      "MONGODB_URI is required. Set it to your MongoDB Atlas connection string.",
+    );
+  }
 
-  CREATE TABLE IF NOT EXISTS barbers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT '',
-    specialty TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    active INTEGER NOT NULL DEFAULT 1
-  );
+  return {
+    uri,
+    dbName: String(env.MONGODB_DB_NAME || DEFAULT_DB_NAME).trim() || DEFAULT_DB_NAME,
+  };
+}
 
-  CREATE TABLE IF NOT EXISTS gallery (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    tag TEXT NOT NULL DEFAULT 'Studio',
-    image_url TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    active INTEGER NOT NULL DEFAULT 1
-  );
+export async function ensureIndexes(db) {
+  await Promise.all([
+    db
+      .collection(COLLECTIONS.settings)
+      .createIndex({ key: 1 }, { unique: true, name: "settings_key_unique" }),
+    db
+      .collection(COLLECTIONS.bookings)
+      .createIndex({ created_at: -1 }, { name: "bookings_created_at" }),
+    db
+      .collection(COLLECTIONS.bookings)
+      .createIndex({ status: 1 }, { name: "bookings_status" }),
+    db
+      .collection(COLLECTIONS.bookings)
+      .createIndex({ date: 1, time: 1 }, { name: "bookings_date_time" }),
+    db
+      .collection(COLLECTIONS.enquiries)
+      .createIndex({ created_at: -1 }, { name: "enquiries_created_at" }),
+    db
+      .collection(COLLECTIONS.enquiries)
+      .createIndex({ status: 1 }, { name: "enquiries_status" }),
+    db
+      .collection(COLLECTIONS.services)
+      .createIndex({ active: 1, sort_order: 1 }, { name: "services_active_sort" }),
+    db
+      .collection(COLLECTIONS.barbers)
+      .createIndex({ active: 1, sort_order: 1 }, { name: "barbers_active_sort" }),
+    db
+      .collection(COLLECTIONS.gallery)
+      .createIndex({ active: 1, sort_order: 1 }, { name: "gallery_active_sort" }),
+    db
+      .collection(COLLECTIONS.testimonials)
+      .createIndex({ approved: 1, sort_order: 1 }, { name: "testimonials_approved_sort" }),
+  ]);
+}
 
-  CREATE TABLE IF NOT EXISTS testimonials (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT '',
-    rating INTEGER NOT NULL DEFAULT 5,
-    text TEXT NOT NULL,
-    approved INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+export async function connectDatabase(config = getMongoConfig()) {
+  const client = new MongoClient(config.uri, {
+    appName: "beeba-boys-server",
+    serverSelectionTimeoutMS:
+      Number(process.env.MONGODB_SERVER_SELECTION_TIMEOUT_MS) || 10000,
+    maxPoolSize: Number(process.env.MONGODB_MAX_POOL_SIZE) || 10,
+  });
 
-  CREATE INDEX IF NOT EXISTS idx_bookings_created ON bookings(created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status);
-  CREATE INDEX IF NOT EXISTS idx_enquiries_created ON enquiries(created_at DESC);
-`;
+  try {
+    await client.connect();
+    const db = client.db(config.dbName);
+    await ensureIndexes(db);
+    return { client, db };
+  } catch (error) {
+    await client.close().catch(() => {});
+    throw new Error(`Unable to connect to MongoDB: ${error.message}`);
+  }
+}
 
-export function createDatabase(DatabaseSync, dbPath) {
-  const db = new DatabaseSync(dbPath);
-
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA foreign_keys = ON");
-  db.exec(schema);
-  seedDatabase(db);
-
+export async function initializeDatabase(db) {
+  await ensureIndexes(db);
+  await seedDatabase(db);
   return db;
 }
 
-export const all = (db, sql, params = []) => db.prepare(sql).all(...params);
+const isObjectId = (value) =>
+  typeof value === "string" && /^[0-9a-fA-F]{24}$/.test(value);
 
-export const get = (db, sql, params = []) => db.prepare(sql).get(...params) ?? null;
+export function toObjectId(value) {
+  return isObjectId(value) ? new ObjectId(value) : null;
+}
 
-export const run = (db, sql, params = []) => {
-  const result = db.prepare(sql).run(...params);
+const pad = (value) => String(value).padStart(2, "0");
 
-  return {
-    changes: Number(result.changes),
-    lastInsertRowid: Number(result.lastInsertRowid),
-  };
-};
+export function formatDateTime(value) {
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) return value;
+
+  return [
+    `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`,
+    `${pad(value.getUTCHours())}:${pad(value.getUTCMinutes())}:${pad(value.getUTCSeconds())}`,
+  ].join(" ");
+}
+
+export function serializeDocument(document) {
+  if (!document) return document;
+
+  const { _id, ...rest } = document;
+  const output = { id: _id ? String(_id) : undefined };
+
+  for (const [key, value] of Object.entries(rest)) {
+    output[key] = value instanceof Date ? formatDateTime(value) : value;
+  }
+
+  return output;
+}
+
+export const serializeDocuments = (documents) =>
+  documents.map((document) => serializeDocument(document));

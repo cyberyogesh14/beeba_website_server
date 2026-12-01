@@ -1,10 +1,16 @@
 import { Router } from "express";
-import { all, get, run } from "../db.js";
+
 import { requireAuth } from "../auth.js";
+import { COLLECTIONS } from "../collections.js";
+import {
+  serializeDocument,
+  serializeDocuments,
+  toObjectId,
+} from "../db.js";
 
 const resources = {
   bookings: {
-    table: "bookings",
+    collection: COLLECTIONS.bookings,
     fields: [
       "name",
       "phone",
@@ -30,10 +36,17 @@ const resources = {
         throw new Error("time is invalid.");
       }
     },
-    order: "date DESC, time DESC, id DESC",
+    defaults: {
+      barber: "No Preference",
+      notes: "",
+      status: "pending",
+      source: "website",
+    },
+    createdAt: true,
+    sort: { date: -1, time: -1, _id: -1 },
   },
   enquiries: {
-    table: "enquiries",
+    collection: COLLECTIONS.enquiries,
     fields: ["name", "phone", "email", "service", "message", "status"],
     search: ["name", "phone", "email", "message"],
     filters: ["status"],
@@ -41,10 +54,16 @@ const resources = {
     enums: {
       status: ["new", "read", "replied", "archived"],
     },
-    order: "id DESC",
+    defaults: {
+      email: "",
+      service: "General Enquiry",
+      status: "new",
+    },
+    createdAt: true,
+    sort: { _id: -1 },
   },
   services: {
-    table: "services",
+    collection: COLLECTIONS.services,
     fields: [
       "category",
       "name",
@@ -60,10 +79,17 @@ const resources = {
     numbers: ["sort_order", "active"],
     booleans: ["active"],
     ranges: { sort_order: [0, 100000] },
-    order: "sort_order, id",
+    defaults: {
+      detail: "",
+      price: "",
+      duration: "",
+      sort_order: 0,
+      active: 1,
+    },
+    sort: { sort_order: 1, _id: 1 },
   },
   barbers: {
-    table: "barbers",
+    collection: COLLECTIONS.barbers,
     fields: ["name", "role", "specialty", "sort_order", "active"],
     search: ["name", "role", "specialty"],
     filters: ["active"],
@@ -71,10 +97,16 @@ const resources = {
     numbers: ["sort_order", "active"],
     booleans: ["active"],
     ranges: { sort_order: [0, 100000] },
-    order: "sort_order, id",
+    defaults: {
+      role: "",
+      specialty: "",
+      sort_order: 0,
+      active: 1,
+    },
+    sort: { sort_order: 1, _id: 1 },
   },
   gallery: {
-    table: "gallery",
+    collection: COLLECTIONS.gallery,
     fields: ["title", "tag", "image_url", "sort_order", "active"],
     search: ["title", "tag"],
     filters: ["tag", "active"],
@@ -82,10 +114,16 @@ const resources = {
     numbers: ["sort_order", "active"],
     booleans: ["active"],
     ranges: { sort_order: [0, 100000] },
-    order: "sort_order, id",
+    defaults: {
+      tag: "Studio",
+      image_url: "",
+      sort_order: 0,
+      active: 1,
+    },
+    sort: { sort_order: 1, _id: 1 },
   },
   testimonials: {
-    table: "testimonials",
+    collection: COLLECTIONS.testimonials,
     fields: ["name", "role", "rating", "text", "approved", "sort_order"],
     search: ["name", "role", "text"],
     filters: ["approved"],
@@ -93,7 +131,14 @@ const resources = {
     numbers: ["rating", "approved", "sort_order"],
     booleans: ["approved"],
     ranges: { rating: [1, 5], sort_order: [0, 100000] },
-    order: "sort_order, id",
+    defaults: {
+      role: "",
+      rating: 5,
+      approved: 1,
+      sort_order: 0,
+    },
+    createdAt: true,
+    sort: { sort_order: 1, _id: 1 },
   },
 };
 
@@ -142,123 +187,195 @@ const pickFields = (body, options, partial = false) => {
   return values;
 };
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const coerceFilter = (options, field, raw) => {
+  if (options.booleans?.includes(field)) {
+    const value = String(raw).trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(value)) return 1;
+    if (["0", "false", "no", "off"].includes(value)) return 0;
+
+    const number = Number(raw);
+    return Number.isFinite(number) ? (number ? 1 : 0) : undefined;
+  }
+
+  if (options.numbers?.includes(field)) {
+    const number = Number(raw);
+    return Number.isFinite(number) ? number : undefined;
+  }
+
+  return String(raw);
+};
+
+const buildFilter = (query, options) => {
+  const filter = {};
+  const clauses = [];
+
+  if (query.search) {
+    const term = String(query.search).trim();
+
+    if (term) {
+      const pattern = { $regex: escapeRegex(term), $options: "i" };
+      clauses.push({
+        $or: options.search.map((field) => ({ [field]: pattern })),
+      });
+    }
+  }
+
+  for (const field of options.filters || []) {
+    if (query[field] === undefined || query[field] === "") continue;
+
+    const value = coerceFilter(options, field, query[field]);
+    if (value !== undefined) clauses.push({ [field]: value });
+  }
+
+  if (clauses.length === 1) return clauses[0];
+  if (clauses.length > 1) filter.$and = clauses;
+
+  return filter;
+};
+
+const localDateString = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
+
+const weeklyStart = () => {
+  const now = new Date();
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6),
+  );
+};
+
 export default function adminRoutes(db) {
   const router = Router();
   router.use(requireAuth);
 
-  router.get("/dashboard", (_req, res) => {
-    const count = (sql, params = []) =>
-      Number(get(db, sql, params)?.total ?? 0);
+  router.get("/dashboard", async (_req, res) => {
+    const bookings = db.collection(COLLECTIONS.bookings);
+    const enquiries = db.collection(COLLECTIONS.enquiries);
+    const today = localDateString();
+    const start = weeklyStart();
 
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const statusRows = all(
-      db,
-      "SELECT status, COUNT(*) AS total FROM bookings GROUP BY status ORDER BY total DESC",
-    );
-
-    const weekly = all(
-      db,
-      `SELECT date(created_at) AS day, COUNT(*) AS total
-       FROM bookings
-       WHERE created_at >= date('now', '-6 days')
-       GROUP BY day
-       ORDER BY day`,
-    ).map((row) => ({ day: row.day, total: Number(row.total) }));
+    const [
+      totalBookings,
+      todayBookings,
+      upcomingBookings,
+      pendingBookings,
+      newEnquiries,
+      services,
+      testimonials,
+      statusRows,
+      weeklyRows,
+      recentBookings,
+      upcoming,
+      recentEnquiries,
+    ] = await Promise.all([
+      bookings.countDocuments(),
+      bookings.countDocuments({ date: today }),
+      bookings.countDocuments({
+        date: { $gte: today },
+        status: { $in: ["pending", "confirmed"] },
+      }),
+      bookings.countDocuments({ status: "pending" }),
+      enquiries.countDocuments({ status: "new" }),
+      db.collection(COLLECTIONS.services).countDocuments(),
+      db.collection(COLLECTIONS.testimonials).countDocuments({ approved: 1 }),
+      bookings
+        .aggregate([
+          { $group: { _id: "$status", total: { $sum: 1 } } },
+          { $sort: { total: -1 } },
+        ])
+        .toArray(),
+      bookings
+        .aggregate([
+          { $match: { created_at: { $gte: start } } },
+          {
+            $group: {
+              _id: {
+                $dateToString: {
+                  format: "%Y-%m-%d",
+                  date: "$created_at",
+                  timezone: "UTC",
+                },
+              },
+              total: { $sum: 1 },
+            },
+          },
+          { $sort: { _id: 1 } },
+        ])
+        .toArray(),
+      bookings.find({}).sort({ _id: -1 }).limit(6).toArray(),
+      bookings
+        .find({
+          date: { $gte: today },
+          status: { $in: ["pending", "confirmed"] },
+        })
+        .sort({ date: 1, time: 1 })
+        .limit(6)
+        .toArray(),
+      enquiries.find({}).sort({ _id: -1 }).limit(6).toArray(),
+    ]);
 
     res.json({
       stats: {
-        bookings: count("SELECT COUNT(*) AS total FROM bookings"),
-        todayBookings: count(
-          "SELECT COUNT(*) AS total FROM bookings WHERE date = ?",
-          [today],
-        ),
-        upcomingBookings: count(
-          "SELECT COUNT(*) AS total FROM bookings WHERE date >= ? AND status IN ('pending', 'confirmed')",
-          [today],
-        ),
-        pendingBookings: count(
-          "SELECT COUNT(*) AS total FROM bookings WHERE status = 'pending'",
-        ),
-        newEnquiries: count(
-          "SELECT COUNT(*) AS total FROM enquiries WHERE status = 'new'",
-        ),
-        services: count("SELECT COUNT(*) AS total FROM services"),
-        testimonials: count(
-          "SELECT COUNT(*) AS total FROM testimonials WHERE approved = 1",
-        ),
+        bookings: totalBookings,
+        todayBookings,
+        upcomingBookings,
+        pendingBookings,
+        newEnquiries,
+        services,
+        testimonials,
       },
       bookingsByStatus: statusRows.map((row) => ({
-        status: row.status,
-        total: Number(row.total),
+        status: row._id,
+        total: row.total,
       })),
-      weekly,
-      recentBookings: all(
-        db,
-        "SELECT * FROM bookings ORDER BY id DESC LIMIT 6",
-      ),
-      upcoming: all(
-        db,
-        `SELECT * FROM bookings
-         WHERE date >= ? AND status IN ('pending', 'confirmed')
-         ORDER BY date, time LIMIT 6`,
-        [today],
-      ),
-      recentEnquiries: all(
-        db,
-        "SELECT * FROM enquiries ORDER BY id DESC LIMIT 6",
-      ),
+      weekly: weeklyRows.map((row) => ({ day: row._id, total: row.total })),
+      recentBookings: serializeDocuments(recentBookings),
+      upcoming: serializeDocuments(upcoming),
+      recentEnquiries: serializeDocuments(recentEnquiries),
     });
   });
 
   for (const [name, options] of Object.entries(resources)) {
-    router.get(`/${name}`, (req, res) => {
-      const clauses = [];
-      const params = [];
+    const collection = db.collection(options.collection);
+    const route = `/${name}`;
 
-      if (req.query.search) {
-        const term = `%${String(req.query.search).trim()}%`;
-        clauses.push(`(${options.search.map((field) => `${field} LIKE ?`).join(" OR ")})`);
-        options.search.forEach(() => params.push(term));
-      }
-
-      for (const filter of options.filters || []) {
-        if (req.query[filter] !== undefined && req.query[filter] !== "") {
-          clauses.push(`${filter} = ?`);
-          params.push(req.query[filter]);
-        }
-      }
-
-      const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-      const limit = Math.min(Number(req.query.limit) || 50, 250);
+    router.get(route, async (req, res) => {
+      const filter = buildFilter(req.query, options);
+      const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 250);
       const offset = Math.max(Number(req.query.offset) || 0, 0);
 
-      const total = get(
-        db,
-        `SELECT COUNT(*) AS total FROM ${options.table} ${where}`,
-        params,
-      ).total;
-      const items = all(
-        db,
-        `SELECT * FROM ${options.table} ${where} ORDER BY ${options.order} LIMIT ? OFFSET ?`,
-        [...params, limit, offset],
-      );
+      const [total, items] = await Promise.all([
+        collection.countDocuments(filter),
+        collection
+          .find(filter)
+          .sort(options.sort)
+          .skip(offset)
+          .limit(limit)
+          .toArray(),
+      ]);
 
-      res.json({ items, total: Number(total), limit, offset });
+      res.json({
+        items: serializeDocuments(items),
+        total,
+        limit,
+        offset,
+      });
     });
 
-    router.get(`/${name}/:id`, (req, res) => {
-      const item = get(
-        db,
-        `SELECT * FROM ${options.table} WHERE id = ?`,
-        [req.params.id],
-      );
+    router.get(`${route}/:id`, async (req, res) => {
+      const _id = toObjectId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Not found." });
 
+      const item = await collection.findOne({ _id });
       if (!item) return res.status(404).json({ error: "Not found." });
-      return res.json(item);
+
+      return res.json(serializeDocument(item));
     });
 
-    router.post(`/${name}`, (req, res) => {
+    router.post(route, async (req, res) => {
       let values;
       try {
         values = pickFields(req.body || {}, options);
@@ -266,21 +383,20 @@ export default function adminRoutes(db) {
         return res.status(400).json({ error: error.message });
       }
 
-      const keys = Object.keys(values);
-      const { lastInsertRowid } = run(
-        db,
-        `INSERT INTO ${options.table} (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
-        Object.values(values),
-      );
+      const document = { ...(options.defaults || {}), ...values };
+      if (options.createdAt) document.created_at = new Date();
+
+      const result = await collection.insertOne(document);
 
       return res.status(201).json(
-        get(db, `SELECT * FROM ${options.table} WHERE id = ?`, [
-          lastInsertRowid,
-        ]),
+        serializeDocument({ _id: result.insertedId, ...document }),
       );
     });
 
-    router.patch(`/${name}/:id`, (req, res) => {
+    router.patch(`${route}/:id`, async (req, res) => {
+      const _id = toObjectId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Not found." });
+
       let values;
       try {
         values = pickFields(req.body || {}, options, true);
@@ -288,56 +404,58 @@ export default function adminRoutes(db) {
         return res.status(400).json({ error: error.message });
       }
 
-      const keys = Object.keys(values);
-
-      if (keys.length === 0) {
+      if (Object.keys(values).length === 0) {
         return res.status(400).json({ error: "No fields to update." });
       }
 
-      const { changes } = run(
-        db,
-        `UPDATE ${options.table} SET ${keys.map((key) => `${key} = ?`).join(", ")} WHERE id = ?`,
-        [...Object.values(values), req.params.id],
+      const updated = await collection.findOneAndUpdate(
+        { _id },
+        { $set: values },
+        { returnDocument: "after" },
       );
 
-      if (!changes) return res.status(404).json({ error: "Not found." });
+      if (!updated) return res.status(404).json({ error: "Not found." });
 
-      return res.json(
-        get(db, `SELECT * FROM ${options.table} WHERE id = ?`, [
-          req.params.id,
-        ]),
-      );
+      return res.json(serializeDocument(updated));
     });
 
-    router.delete(`/${name}/:id`, (req, res) => {
-      const { changes } = run(
-        db,
-        `DELETE FROM ${options.table} WHERE id = ?`,
-        [req.params.id],
-      );
+    router.delete(`${route}/:id`, async (req, res) => {
+      const _id = toObjectId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Not found." });
 
-      if (!changes) return res.status(404).json({ error: "Not found." });
+      const result = await collection.deleteOne({ _id });
+      if (!result.deletedCount) {
+        return res.status(404).json({ error: "Not found." });
+      }
+
       return res.json({ message: "Deleted." });
     });
   }
 
-  router.get("/settings", (_req, res) => {
-    const rows = all(db, "SELECT key, value FROM settings");
+  router.get("/settings", async (_req, res) => {
+    const rows = await db
+      .collection(COLLECTIONS.settings)
+      .find({}, { projection: { _id: 0, key: 1, value: 1 } })
+      .toArray();
+
     res.json(Object.fromEntries(rows.map((row) => [row.key, row.value])));
   });
 
-  router.patch("/settings", (req, res) => {
+  router.patch("/settings", async (req, res) => {
     const entries = Object.entries(req.body || {}).filter(
       ([key, value]) => !key.startsWith("subscriber:") && typeof value === "string",
     );
 
-    const statement = db.prepare(`
-      INSERT INTO settings (key, value) VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `);
-
-    for (const [key, value] of entries) {
-      statement.run(key, value.slice(0, 2000));
+    if (entries.length) {
+      await db.collection(COLLECTIONS.settings).bulkWrite(
+        entries.map(([key, value]) => ({
+          updateOne: {
+            filter: { key },
+            update: { $set: { value: value.slice(0, 2000) } },
+            upsert: true,
+          },
+        })),
+      );
     }
 
     res.json({ message: "Settings saved." });

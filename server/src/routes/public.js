@@ -1,5 +1,7 @@
 import { Router } from "express";
-import { all, get, run } from "../db.js";
+
+import { COLLECTIONS } from "../collections.js";
+import { serializeDocument } from "../db.js";
 import { sendStudioEmail } from "../mailer.js";
 
 const recentSubmissions = new Map();
@@ -33,8 +35,7 @@ const text = (value, max = 500) =>
 const validDate = (value) =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
 
-const validTime = (value) =>
-  /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+const validTime = (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 
 const localDateString = () => {
   const date = new Date();
@@ -59,39 +60,118 @@ const publicSettingKeys = new Set([
 export default function publicRoutes(db) {
   const router = Router();
 
-  const studioEmail = () =>
-    get(db, "SELECT value FROM settings WHERE key = 'email'")?.value || "";
+  const settingsCollection = db.collection(COLLECTIONS.settings);
+  const bookingsCollection = db.collection(COLLECTIONS.bookings);
+  const enquiriesCollection = db.collection(COLLECTIONS.enquiries);
 
-  router.get("/site", (_req, res) => {
-    const settingsRows = all(db, "SELECT key, value FROM settings");
+  const studioEmail = async () => {
+    const setting = await settingsCollection.findOne(
+      { key: "email" },
+      { projection: { _id: 0, value: 1 } },
+    );
+
+    return setting?.value || "";
+  };
+
+  const notify = (payload) => {
+    void (async () => {
+      try {
+        const to = await studioEmail();
+        await sendStudioEmail({ ...payload, to: to || undefined });
+      } catch (error) {
+        console.error("Email notification failed:", error.message);
+      }
+    })();
+  };
+
+  router.get("/site", async (_req, res) => {
+    const [settingsRows, services, barbers, gallery, testimonials] =
+      await Promise.all([
+        settingsCollection
+          .find(
+            { key: { $in: [...publicSettingKeys] } },
+            { projection: { _id: 0, key: 1, value: 1 } },
+          )
+          .toArray(),
+        db
+          .collection(COLLECTIONS.services)
+          .find(
+            { active: 1 },
+            {
+              projection: {
+                category: 1,
+                name: 1,
+                detail: 1,
+                price: 1,
+                duration: 1,
+                sort_order: 1,
+              },
+            },
+          )
+          .sort({ sort_order: 1, _id: 1 })
+          .toArray(),
+        db
+          .collection(COLLECTIONS.barbers)
+          .find(
+            { active: 1 },
+            {
+              projection: {
+                name: 1,
+                role: 1,
+                specialty: 1,
+                sort_order: 1,
+              },
+            },
+          )
+          .sort({ sort_order: 1, _id: 1 })
+          .toArray(),
+        db
+          .collection(COLLECTIONS.gallery)
+          .find(
+            { active: 1 },
+            {
+              projection: {
+                title: 1,
+                tag: 1,
+                image_url: 1,
+                sort_order: 1,
+              },
+            },
+          )
+          .sort({ sort_order: 1, _id: 1 })
+          .toArray(),
+        db
+          .collection(COLLECTIONS.testimonials)
+          .find(
+            { approved: 1 },
+            {
+              projection: {
+                name: 1,
+                role: 1,
+                rating: 1,
+                text: 1,
+                sort_order: 1,
+              },
+            },
+          )
+          .sort({ sort_order: 1, _id: 1 })
+          .toArray(),
+      ]);
+
     const settings = Object.fromEntries(
-      settingsRows
-        .filter((row) => publicSettingKeys.has(row.key))
-        .map((row) => [row.key, row.value]),
+      settingsRows.map((row) => [row.key, row.value]),
     );
 
     res.json({
       settings,
-      services: all(
-        db,
-        "SELECT id, category, name, detail, price, duration, sort_order FROM services WHERE active = 1 ORDER BY sort_order, id",
-      ),
-      barbers: all(
-        db,
-        "SELECT id, name, role, specialty, sort_order FROM barbers WHERE active = 1 ORDER BY sort_order, id",
-      ),
-      gallery: all(
-        db,
-        "SELECT id, title, tag, image_url, sort_order FROM gallery WHERE active = 1 ORDER BY sort_order, id",
-      ),
-      testimonials: all(
-        db,
-        "SELECT id, name, role, rating, text, sort_order FROM testimonials WHERE approved = 1 ORDER BY sort_order, id",
-      ),
+      services: services.map((item) => serializeDocument(item)),
+      barbers: barbers.map((item) => serializeDocument(item)),
+      gallery: gallery.map((item) => serializeDocument(item)),
+      testimonials: testimonials.map((item) => serializeDocument(item)),
     });
   });
 
-  router.post("/bookings", (req, res) => {
+  router.post("/bookings", async (req, res) => {
     if (rateLimited(req, res)) return;
 
     const body = req.body || {};
@@ -116,24 +196,16 @@ export default function publicRoutes(db) {
       return res.status(400).json({ error: "Please check your booking details." });
     }
 
-    const { lastInsertRowid } = run(
-      db,
-      `INSERT INTO bookings (name, phone, service, barber, date, time, notes, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        payload.name,
-        payload.phone,
-        payload.service,
-        payload.barber,
-        payload.date,
-        payload.time,
-        payload.notes,
-        "website",
-      ],
-    );
+    const document = {
+      ...payload,
+      status: "pending",
+      source: "website",
+      created_at: new Date(),
+    };
 
-    void sendStudioEmail({
-      to: studioEmail() || undefined,
+    const result = await bookingsCollection.insertOne(document);
+
+    notify({
       subject: `New booking request — ${payload.name}`,
       text: [
         `Name: ${payload.name}`,
@@ -147,12 +219,12 @@ export default function publicRoutes(db) {
     });
 
     return res.status(201).json({
-      id: lastInsertRowid,
+      id: String(result.insertedId),
       message: "Booking request received.",
     });
   });
 
-  router.post("/enquiries", (req, res) => {
+  router.post("/enquiries", async (req, res) => {
     if (rateLimited(req, res)) return;
 
     const body = req.body || {};
@@ -172,21 +244,15 @@ export default function publicRoutes(db) {
       return res.status(400).json({ error: "Please check your message details." });
     }
 
-    const { lastInsertRowid } = run(
-      db,
-      `INSERT INTO enquiries (name, phone, email, service, message)
-       VALUES (?, ?, ?, ?, ?)`,
-      [
-        payload.name,
-        payload.phone,
-        payload.email,
-        payload.service,
-        payload.message,
-      ],
-    );
+    const document = {
+      ...payload,
+      status: "new",
+      created_at: new Date(),
+    };
 
-    void sendStudioEmail({
-      to: studioEmail() || undefined,
+    const result = await enquiriesCollection.insertOne(document);
+
+    notify({
       subject: `New enquiry — ${payload.name}`,
       text: [
         `Name: ${payload.name}`,
@@ -199,12 +265,12 @@ export default function publicRoutes(db) {
     });
 
     return res.status(201).json({
-      id: lastInsertRowid,
+      id: String(result.insertedId),
       message: "Enquiry received.",
     });
   });
 
-  router.post("/newsletter", (req, res) => {
+  router.post("/newsletter", async (req, res) => {
     if (rateLimited(req, res)) return;
 
     const email = text(req.body?.email, 150);
@@ -212,18 +278,18 @@ export default function publicRoutes(db) {
       return res.status(400).json({ error: "Enter a valid email address." });
     }
 
-    run(
-      db,
-      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      [`subscriber:${email.toLowerCase()}`, new Date().toISOString()],
+    await settingsCollection.updateOne(
+      { key: `subscriber:${email.toLowerCase()}` },
+      { $set: { value: new Date().toISOString() } },
+      { upsert: true },
     );
 
     return res.status(201).json({ message: "Subscribed." });
   });
 
-  router.get("/health", (_req, res) => {
-    const row = get(db, "SELECT COUNT(*) AS total FROM bookings");
-    res.json({ ok: true, bookings: row.total });
+  router.get("/health", async (_req, res) => {
+    const bookings = await bookingsCollection.countDocuments();
+    res.json({ ok: true, bookings });
   });
 
   return router;

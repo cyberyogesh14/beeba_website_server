@@ -1,4 +1,6 @@
-const settings = {
+import { COLLECTIONS } from "./collections.js";
+
+export const defaultSettings = {
   name: "Beeba Boys",
   fullName: "Beeba Boys Hair Studio",
   tagline: "Precision Grooming, Refined Style",
@@ -15,7 +17,7 @@ const settings = {
     "Precision grooming, refined style. A premium barbering experience in Blacktown, built around consultation, craft and genuine hospitality.",
 };
 
-const services = [
+export const defaultServices = [
   ["mens", "Normal Haircut", "Consultation, precision cut & finish", "$25", "30 min"],
   ["mens", "Zero Fade", "Sharp blended transition", "$30", "35 min"],
   ["mens", "Skin Fade", "Bare-skin seamless gradient", "$40", "45 min"],
@@ -49,14 +51,14 @@ const services = [
   ["facial", "Full Body Bleach", "Body brightness", "$135", "60 min"],
 ];
 
-const barbers = [
+export const defaultBarbers = [
   ["Ramesh", "Master Barber & Founder", "Skin Fades"],
   ["Vijay", "Senior Barber", "Beard Sculpting"],
   ["Suresh", "Colour Specialist", "Balayage & Greys"],
   ["Praveen", "Grooming Therapist", "Facials & Spa"],
 ];
 
-const gallery = [
+export const defaultGallery = [
   ["Signature Skin Fade", "Haircut", "/site-assets/gallery1.jpg"],
   ["Beard Sculpt & Line-Up", "Beard", "/site-assets/gallery2.jpg"],
   ["Mid Fade + Taper", "Haircut", "/site-assets/gallery3.jpg"],
@@ -69,7 +71,7 @@ const gallery = [
   ["Sculpted Beard Detail", "Beard", "/site-assets/service2.jpg"],
 ];
 
-const testimonials = [
+export const defaultTestimonials = [
   [
     "Arjun Mehta",
     "Regular since 2021",
@@ -108,61 +110,69 @@ const testimonials = [
   ],
 ];
 
-export function seedDatabase(db) {
-  const count = (table) =>
-    Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get().total);
+const isEmpty = async (db, name) =>
+  (await db.collection(name).countDocuments({}, { limit: 1 })) === 0;
 
-  if (count("settings") === 0) {
-    const insert = db.prepare(
-      "INSERT INTO settings (key, value) VALUES (?, ?)",
+export async function seedDatabase(db) {
+  if (await isEmpty(db, COLLECTIONS.settings)) {
+    await db.collection(COLLECTIONS.settings).insertMany(
+      Object.entries(defaultSettings).map(([key, value]) => ({ key, value })),
     );
-
-    for (const [key, value] of Object.entries(settings)) {
-      insert.run(key, value);
-    }
   }
 
-  if (count("services") === 0) {
-    const insert = db.prepare(`
-      INSERT INTO services (category, name, detail, price, duration, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-
-    services.forEach(([category, name, detail, price, duration], index) => {
-      insert.run(category, name, detail, price, duration, index);
-    });
+  if (await isEmpty(db, COLLECTIONS.services)) {
+    await db.collection(COLLECTIONS.services).insertMany(
+      defaultServices.map(
+        ([category, name, detail, price, duration], index) => ({
+          category,
+          name,
+          detail,
+          price,
+          duration,
+          sort_order: index,
+          active: 1,
+        }),
+      ),
+    );
   }
 
-  if (count("barbers") === 0) {
-    const insert = db.prepare(`
-      INSERT INTO barbers (name, role, specialty, sort_order)
-      VALUES (?, ?, ?, ?)
-    `);
-
-    barbers.forEach(([name, role, specialty], index) => {
-      insert.run(name, role, specialty, index);
-    });
+  if (await isEmpty(db, COLLECTIONS.barbers)) {
+    await db.collection(COLLECTIONS.barbers).insertMany(
+      defaultBarbers.map(([name, role, specialty], index) => ({
+        name,
+        role,
+        specialty,
+        sort_order: index,
+        active: 1,
+      })),
+    );
   }
 
-  if (count("gallery") === 0) {
-    const insert = db.prepare(`
-      INSERT INTO gallery (title, tag, image_url, sort_order)
-      VALUES (?, ?, ?, ?)
-    `);
-
-    gallery.forEach(([title, tag, imageUrl], index) => {
-      insert.run(title, tag, imageUrl, index);
-    });
+  if (await isEmpty(db, COLLECTIONS.gallery)) {
+    await db.collection(COLLECTIONS.gallery).insertMany(
+      defaultGallery.map(([title, tag, image_url], index) => ({
+        title,
+        tag,
+        image_url,
+        sort_order: index,
+        active: 1,
+      })),
+    );
   }
 
-  if (count("testimonials") === 0) {
-    const insert = db.prepare(`
-      INSERT INTO testimonials (name, role, rating, text, sort_order)
-      VALUES (?, ?, ?, ?, ?)
-    `);
+  if (await isEmpty(db, COLLECTIONS.testimonials)) {
+    const createdAt = new Date();
 
-    testimonials.forEach(([name, role, rating, text], index) => {
-      insert.run(name, role, rating, text, index);
-    });
+    await db.collection(COLLECTIONS.testimonials).insertMany(
+      defaultTestimonials.map(([name, role, rating, text], index) => ({
+        name,
+        role,
+        rating,
+        text,
+        approved: 1,
+        sort_order: index,
+        created_at: createdAt,
+      })),
+    );
   }
 }
