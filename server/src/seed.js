@@ -6,13 +6,13 @@ export const defaultSettings = {
   tagline: "Precision Grooming, Refined Style",
   phone: "0492943159",
   email: "beebahairstudio@gmail.com",
-  address: "74C Walters Rd, Blacktown NSW 2145",
+  address: "74C Walters Rd, Blacktown NSW 2148",
   hours: "Open 7 Days",
   hoursDetail: "9:00 AM — 8:00 PM",
   whatsapp: "https://wa.me/61492943159",
   instagram: "https://www.instagram.com/beebaboys_hairstudio",
   mapsUrl:
-    "https://www.google.com/maps?geocode=Kbn4cDRhoxJrMQqhYaB7K66I&daddr=12/27+Railway+Pde,+Westmead+NSW+2145,+Australia",
+    "https://www.google.com/maps/search/?api=1&query=74C+Walters+Rd,+Blacktown+NSW+2148,+Australia",
   about:
     "Precision grooming, refined style. A premium barbering experience in Blacktown, built around consultation, craft and genuine hospitality.",
 };

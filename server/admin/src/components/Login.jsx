@@ -153,11 +153,7 @@ export default function Login({ onLogin }) {
           </form>
 
           <p className="mt-7 text-center text-xs leading-relaxed text-bone-500">
-            Credentials are configured in the server environment.
-            <br />
-            Set <span className="text-gold-400">ADMIN_USERNAME</span> and{" "}
-            <span className="text-gold-400">ADMIN_PASSWORD</span> in{" "}
-            <span className="text-bone-300">server/.env</span>.
+            Authorized studio personnel only.
           </p>
         </div>
       </div>

@@ -52,7 +52,11 @@ export function createApp(db, options = {}) {
   app.use(securityHeaders);
   app.use(
     cors({
-      origin: allowedOrigins?.length ? allowedOrigins : true,
+      origin: allowedOrigins?.length
+        ? allowedOrigins
+        : process.env.NODE_ENV === "production"
+          ? false
+          : true,
       credentials: true,
     }),
   );

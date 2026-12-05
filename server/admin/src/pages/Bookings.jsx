@@ -28,12 +28,17 @@ import { formatDate, formatDateTime, formatTime, initials } from "../utils";
 const statuses = ["pending", "confirmed", "completed", "cancelled"];
 const limit = 12;
 
+const sydneyToday = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney" }).format(
+    new Date(),
+  );
+
 const emptyForm = {
   name: "",
   phone: "",
   service: "",
   barber: "No Preference",
-  date: new Date().toISOString().slice(0, 10),
+  date: sydneyToday(),
   time: "10:00",
   notes: "",
 };
@@ -287,6 +292,7 @@ export default function Bookings({ notify }) {
                 ["Date", formatDate(selected.date), CalendarCheck],
                 ["Time", formatTime(selected.time), Clock],
                 ["Phone", selected.phone, Phone],
+                ...(selected.email ? [["Email", selected.email, Mail]] : []),
                 ["Source", selected.source, Mail],
               ].map(([label, value, Icon]) => (
                 <div key={label} className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4">

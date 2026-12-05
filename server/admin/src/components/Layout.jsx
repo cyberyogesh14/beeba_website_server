@@ -68,7 +68,7 @@ export default function Layout({ admin, onLogout }) {
     navigate("/login", { replace: true });
   };
 
-  const siteUrl = import.meta.env.VITE_SITE_URL || "https://beebaboys.com.au";
+  const siteUrl = import.meta.env.VITE_SITE_URL || "https://www.beebaboys.cloud";
 
   const sidebar = (
     <div className="flex h-full flex-col bg-ink-900/60">

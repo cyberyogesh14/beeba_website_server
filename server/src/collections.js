@@ -6,4 +6,5 @@ export const COLLECTIONS = {
   barbers: "barbers",
   gallery: "gallery",
   testimonials: "testimonials",
+  subscribers: "subscribers",
 };

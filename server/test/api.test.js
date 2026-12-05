@@ -261,8 +261,8 @@ test("newsletter rejects bad emails and stores subscriptions idempotently", asyn
   assert.equal(second.response.status, 201);
 
   const stored = await db
-    .collection("settings")
-    .countDocuments({ key: "subscriber:subscriber@example.com" });
+    .collection("subscribers")
+    .countDocuments({ email: "subscriber@example.com" });
   assert.equal(stored, 1);
 });
 
@@ -301,6 +301,7 @@ test("dashboard returns statistics and activity arrays", async () => {
   assert.ok(data.stats.services > 0);
   assert.ok(Array.isArray(data.bookingsByStatus));
   assert.ok(Array.isArray(data.weekly));
+  assert.equal(data.weekly.length, 7);
   assert.ok(Array.isArray(data.recentBookings));
   assert.ok(Array.isArray(data.upcoming));
   assert.ok(Array.isArray(data.recentEnquiries));
@@ -401,9 +402,14 @@ test("invalid and missing ObjectIds return 404", async () => {
   assert.equal(remove.response.status, 404);
 });
 
-test("admin settings can be read and saved", async () => {
+test("admin settings can be read and saved without leaking subscribers", async () => {
+  await db
+    .collection("settings")
+    .insertOne({ key: "subscriber:legacy@example.com", value: "2026-01-01" });
+
   const before = await call("/api/admin/settings", { auth: true });
   assert.equal(before.response.status, 200);
+  assert.equal(before.data["subscriber:legacy@example.com"], undefined);
 
   const saved = await call("/api/admin/settings", {
     method: "PATCH",
@@ -414,6 +420,55 @@ test("admin settings can be read and saved", async () => {
 
   const after = await call("/api/admin/settings", { auth: true });
   assert.equal(after.data.tagline, "Sharp Cuts, Clean Fades");
+});
+
+test("admin validates service categories and gallery image URLs", async () => {
+  const badService = await call("/api/admin/services", {
+    method: "POST",
+    auth: true,
+    body: { category: "invalid", name: "Test Cut" },
+  });
+  assert.equal(badService.response.status, 400);
+
+  const goodService = await call("/api/admin/services", {
+    method: "POST",
+    auth: true,
+    body: { category: "mens", name: "Executive Cut", price: "$35" },
+  });
+  assert.equal(goodService.response.status, 201);
+  assert.equal(goodService.data.category, "mens");
+
+  await call(`/api/admin/services/${goodService.data.id}`, {
+    method: "DELETE",
+    auth: true,
+  });
+
+  const badGallery = await call("/api/admin/gallery", {
+    method: "POST",
+    auth: true,
+    body: {
+      title: "XSS Test",
+      tag: "Haircut",
+      image_url: "javascript:alert(1)",
+    },
+  });
+  assert.equal(badGallery.response.status, 400);
+
+  const goodGallery = await call("/api/admin/gallery", {
+    method: "POST",
+    auth: true,
+    body: {
+      title: "Fresh Fade",
+      tag: "Haircut",
+      image_url: "/site-assets/gallery1.jpg",
+    },
+  });
+  assert.equal(goodGallery.response.status, 201);
+
+  await call(`/api/admin/gallery/${goodGallery.data.id}`, {
+    method: "DELETE",
+    auth: true,
+  });
 });
 
 test("unknown API routes return JSON 404", async () => {

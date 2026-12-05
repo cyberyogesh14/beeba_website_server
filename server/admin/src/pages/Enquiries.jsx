@@ -14,6 +14,7 @@ import {
   Badge,
   ConfirmDialog,
   EmptyState,
+  Modal,
   PageHeader,
   Pagination,
   statusTone,
@@ -178,35 +179,46 @@ export default function Enquiries({ notify }) {
         loading={busy}
       />
 
-      {selected && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink-950/90 p-4 backdrop-blur-md">
-          <div className="panel relative my-auto w-full max-w-2xl bg-ink-900/95 p-7 sm:p-9">
-            <div className="flex items-start justify-between gap-5">
-              <div>
-                <p className="text-[0.6rem] font-semibold uppercase tracking-[0.28em] text-gold-400">
-                  Enquiry #{selected.id}
-                </p>
-                <h2 className="mt-3 text-3xl text-bone-50">{selected.name}</h2>
-                <p className="mt-2 text-xs text-bone-500">
-                  {formatDateTime(selected.created_at)} · {selected.service}
-                </p>
-              </div>
+      <Modal
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        title={selected?.name || "Enquiry"}
+        subtitle={
+          selected
+            ? `Enquiry #${selected.id} · ${formatDateTime(selected.created_at)} · ${selected.service}`
+            : ""
+        }
+        wide
+        footer={
+          selected && (
+            <>
               <button
                 type="button"
-                onClick={() => setSelected(null)}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-bone-300 transition hover:border-gold-400/50"
+                onClick={() => setDeleting(selected)}
+                className="mr-auto flex items-center gap-2 rounded-full border border-red-400/20 px-5 py-3 text-[0.62rem] font-semibold uppercase tracking-[0.16em] text-red-300 transition hover:bg-red-400/[0.08]"
               >
-                ✕
+                <Trash2 className="h-3.5 w-3.5" /> Delete
               </button>
-            </div>
-
-            <div className="mt-7 rounded-2xl border border-white/[0.07] bg-white/[0.02] p-5">
+              <button
+                type="button"
+                onClick={() => changeStatus(selected, "replied")}
+                className="flex items-center gap-2 rounded-full bg-gold-gradient px-6 py-3 text-[0.62rem] font-bold uppercase tracking-[0.16em] text-ink-950"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> Mark Replied
+              </button>
+            </>
+          )
+        }
+      >
+        {selected && (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-5">
               <p className="whitespace-pre-wrap text-sm leading-7 text-bone-200">
                 {selected.message}
               </p>
             </div>
 
-            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2">
               <a
                 href={`tel:${selected.phone}`}
                 className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.02] p-4 text-sm text-bone-200 transition hover:border-gold-400/40"
@@ -223,7 +235,7 @@ export default function Enquiries({ notify }) {
               )}
             </div>
 
-            <div className="mt-7 border-t border-white/[0.07] pt-6">
+            <div className="border-t border-white/[0.07] pt-6">
               <p className="mb-3 text-[0.62rem] font-semibold uppercase tracking-[0.2em] text-bone-300">
                 Update Status
               </p>
@@ -244,26 +256,9 @@ export default function Enquiries({ notify }) {
                 ))}
               </div>
             </div>
-
-            <div className="mt-8 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setDeleting(selected)}
-                className="mr-auto flex items-center gap-2 rounded-full border border-red-400/20 px-5 py-3 text-[0.62rem] font-semibold uppercase tracking-[0.16em] text-red-300 transition hover:bg-red-400/[0.08]"
-              >
-                <Trash2 className="h-3.5 w-3.5" /> Delete
-              </button>
-              <button
-                type="button"
-                onClick={() => changeStatus(selected, "replied")}
-                className="flex items-center gap-2 rounded-full bg-gold-gradient px-6 py-3 text-[0.62rem] font-bold uppercase tracking-[0.16em] text-ink-950"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" /> Mark Replied
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </>
   );
 }

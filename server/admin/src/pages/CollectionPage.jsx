@@ -207,6 +207,7 @@ const configs = {
         key: "rating",
         label: "Rating",
         type: "select",
+        numeric: true,
         options: [
           [5, "5 Stars"],
           [4, "4 Stars"],
@@ -300,7 +301,7 @@ export default function CollectionPage({ resource, notify }) {
     try {
       const payload = { ...form };
       for (const field of config.fields) {
-        if (field.type === "number" || field.type === "select" || field.type === "toggle") {
+        if (field.type === "number" || field.type === "toggle" || field.numeric) {
           payload[field.key] = Number(form[field.key]);
         }
       }

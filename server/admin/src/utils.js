@@ -21,10 +21,15 @@ export const formatTime = (value) => {
 
 export const formatDateTime = (value) => {
   if (!value) return "—";
-  const date = new Date(String(value).replace(" ", "T"));
+  const raw = String(value).trim();
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return value;
 
   return new Intl.DateTimeFormat("en-AU", {
+    timeZone: "Australia/Sydney",
     day: "numeric",
     month: "short",
     hour: "numeric",

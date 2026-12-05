@@ -11,7 +11,7 @@
     "start": "node index.js",
     "test": "node --test",
     "admin:dev": "npm --prefix admin run dev",
-    "admin:build": "npm --prefix admin run build",
+    "admin:build": "VITE_BASE_PATH=/admin/ npm --prefix admin run build",
     "client:build": "npm --prefix ../client run build",
     "build": "npm run admin:build && npm run client:build",
     "hash-password": "node scripts/hash-password.js"

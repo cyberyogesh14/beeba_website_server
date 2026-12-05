@@ -66,10 +66,10 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="bookings" element={<Bookings notify={notify} />} />
           <Route path="enquiries" element={<Enquiries notify={notify} />} />
-          <Route path="services" element={<CollectionPage resource="services" notify={notify} />} />
-          <Route path="barbers" element={<CollectionPage resource="barbers" notify={notify} />} />
-          <Route path="gallery" element={<CollectionPage resource="gallery" notify={notify} />} />
-          <Route path="reviews" element={<CollectionPage resource="testimonials" notify={notify} />} />
+          <Route path="services" element={<CollectionPage key="services" resource="services" notify={notify} />} />
+          <Route path="barbers" element={<CollectionPage key="barbers" resource="barbers" notify={notify} />} />
+          <Route path="gallery" element={<CollectionPage key="gallery" resource="gallery" notify={notify} />} />
+          <Route path="reviews" element={<CollectionPage key="testimonials" resource="testimonials" notify={notify} />} />
           <Route path="settings" element={<Settings notify={notify} />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

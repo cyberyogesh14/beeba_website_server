@@ -8,12 +8,20 @@ import {
   toObjectId,
 } from "../db.js";
 
+const STUDIO_TZ = "Australia/Sydney";
+
+const validImageUrl = (value) =>
+  !value ||
+  value.startsWith("/site-assets/") ||
+  /^https?:\/\/\S+$/i.test(value);
+
 const resources = {
   bookings: {
     collection: COLLECTIONS.bookings,
     fields: [
       "name",
       "phone",
+      "email",
       "service",
       "barber",
       "date",
@@ -22,7 +30,7 @@ const resources = {
       "status",
       "source",
     ],
-    search: ["name", "phone", "service", "barber"],
+    search: ["name", "phone", "email", "service", "barber"],
     filters: ["status"],
     required: ["name", "phone", "service", "date", "time"],
     enums: {
@@ -35,8 +43,12 @@ const resources = {
       if ("time" in values && !/^([01]\d|2[0-3]):[0-5]\d$/.test(values.time)) {
         throw new Error("time is invalid.");
       }
+      if ("email" in values && values.email && !/^\S+@\S+\.\S+$/.test(values.email)) {
+        throw new Error("email is invalid.");
+      }
     },
     defaults: {
+      email: "",
       barber: "No Preference",
       notes: "",
       status: "pending",
@@ -76,6 +88,9 @@ const resources = {
     search: ["name", "category", "detail"],
     filters: ["category", "active"],
     required: ["category", "name"],
+    enums: {
+      category: ["mens", "colour", "facial"],
+    },
     numbers: ["sort_order", "active"],
     booleans: ["active"],
     ranges: { sort_order: [0, 100000] },
@@ -111,6 +126,14 @@ const resources = {
     search: ["title", "tag"],
     filters: ["tag", "active"],
     required: ["title"],
+    enums: {
+      tag: ["Haircut", "Beard", "Style", "Colour", "Grooming", "Studio"],
+    },
+    validate(values) {
+      if ("image_url" in values && !validImageUrl(values.image_url)) {
+        throw new Error("image_url must be a valid http(s) or /site-assets/ URL.");
+      }
+    },
     numbers: ["sort_order", "active"],
     booleans: ["active"],
     ranges: { sort_order: [0, 100000] },
@@ -139,6 +162,22 @@ const resources = {
     },
     createdAt: true,
     sort: { sort_order: 1, _id: 1 },
+  },
+  subscribers: {
+    collection: COLLECTIONS.subscribers,
+    fields: ["email"],
+    search: ["email"],
+    required: ["email"],
+    validate(values) {
+      if ("email" in values) {
+        values.email = values.email.toLowerCase();
+        if (!/^\S+@\S+\.\S+$/.test(values.email)) {
+          throw new Error("email is invalid.");
+        }
+      }
+    },
+    createdAt: true,
+    sort: { _id: -1 },
   },
 };
 
@@ -235,16 +274,16 @@ const buildFilter = (query, options) => {
   return filter;
 };
 
-const localDateString = () => {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
+const studioDateString = (date = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: STUDIO_TZ }).format(date);
 
-const weeklyStart = () => {
-  const now = new Date();
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6),
-  );
+const lastSevenSydneyDays = () => {
+  const days = [];
+  const now = Date.now();
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    days.push(studioDateString(new Date(now - offset * 24 * 60 * 60 * 1000)));
+  }
+  return days;
 };
 
 export default function adminRoutes(db) {
@@ -254,8 +293,9 @@ export default function adminRoutes(db) {
   router.get("/dashboard", async (_req, res) => {
     const bookings = db.collection(COLLECTIONS.bookings);
     const enquiries = db.collection(COLLECTIONS.enquiries);
-    const today = localDateString();
-    const start = weeklyStart();
+    const today = studioDateString();
+    const weekDays = lastSevenSydneyDays();
+    const lookbackStart = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
 
     const [
       totalBookings,
@@ -289,20 +329,19 @@ export default function adminRoutes(db) {
         .toArray(),
       bookings
         .aggregate([
-          { $match: { created_at: { $gte: start } } },
+          { $match: { created_at: { $gte: lookbackStart } } },
           {
             $group: {
               _id: {
                 $dateToString: {
                   format: "%Y-%m-%d",
                   date: "$created_at",
-                  timezone: "UTC",
+                  timezone: STUDIO_TZ,
                 },
               },
               total: { $sum: 1 },
             },
           },
-          { $sort: { _id: 1 } },
         ])
         .toArray(),
       bookings.find({}).sort({ _id: -1 }).limit(6).toArray(),
@@ -316,6 +355,12 @@ export default function adminRoutes(db) {
         .toArray(),
       enquiries.find({}).sort({ _id: -1 }).limit(6).toArray(),
     ]);
+
+    const weeklyMap = new Map(weeklyRows.map((row) => [row._id, row.total]));
+    const weekly = weekDays.map((day) => ({
+      day,
+      total: weeklyMap.get(day) || 0,
+    }));
 
     res.json({
       stats: {
@@ -331,7 +376,7 @@ export default function adminRoutes(db) {
         status: row._id,
         total: row.total,
       })),
-      weekly: weeklyRows.map((row) => ({ day: row._id, total: row.total })),
+      weekly,
       recentBookings: serializeDocuments(recentBookings),
       upcoming: serializeDocuments(upcoming),
       recentEnquiries: serializeDocuments(recentEnquiries),
@@ -435,7 +480,10 @@ export default function adminRoutes(db) {
   router.get("/settings", async (_req, res) => {
     const rows = await db
       .collection(COLLECTIONS.settings)
-      .find({}, { projection: { _id: 0, key: 1, value: 1 } })
+      .find(
+        { key: { $not: /^subscriber:/ } },
+        { projection: { _id: 0, key: 1, value: 1 } },
+      )
       .toArray();
 
     res.json(Object.fromEntries(rows.map((row) => [row.key, row.value])));

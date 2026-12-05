@@ -54,6 +54,9 @@ export async function ensureIndexes(db) {
     db
       .collection(COLLECTIONS.testimonials)
       .createIndex({ approved: 1, sort_order: 1 }, { name: "testimonials_approved_sort" }),
+    db
+      .collection(COLLECTIONS.subscribers)
+      .createIndex({ email: 1 }, { unique: true, name: "subscribers_email_unique" }),
   ]);
 }
 
